@@ -42,7 +42,13 @@ pub fn run(cli: &Cli) -> i32 {
         }
     };
 
-    let client = JellyfinClient::new(base_url, api_key);
+    let client = match JellyfinClient::new(base_url, api_key) {
+        Ok(client) => client,
+        Err(e) => {
+            log::error!("{e}");
+            return EXIT_CONFIG_ERROR;
+        }
+    };
 
     // Nothing under --output-dir is touched until after the Jellyfin fetch succeeds,
     // so a connection/auth failure here never disturbs a previously published site.
@@ -73,7 +79,14 @@ pub fn run(cli: &Cli) -> i32 {
         return EXIT_WRITE_ERROR;
     }
 
-    let movies = catalog::model::build_snapshot(&items, &client, &staging_dir);
+    let movies = match catalog::model::build_snapshot(&items, &client, &staging_dir) {
+        Ok(movies) => movies,
+        Err(e) => {
+            log::error!("could not download thumbnails from Jellyfin: {e}");
+            let _ = std::fs::remove_dir_all(&staging_dir);
+            return EXIT_CONNECTION_ERROR;
+        }
+    };
     log::info!("mapped {} movie(s) into the catalog snapshot", movies.len());
     let snapshot = catalog::model::CatalogSnapshot {
         generated_at: catalog::model::now_rfc3339(),

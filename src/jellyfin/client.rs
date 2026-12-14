@@ -7,10 +7,10 @@ use std::time::Duration;
 
 use reqwest::Url;
 use reqwest::blocking::Client;
+use reqwest::header::HeaderValue;
 
 use crate::jellyfin::models::{ItemsResponse, JellyfinItem, VirtualFolder};
 
-const API_TOKEN_HEADER: &str = "X-Emby-Token";
 const PAGE_SIZE: usize = 200;
 
 /// Errors talking to a Jellyfin server.
@@ -25,6 +25,13 @@ pub enum JellyfinError {
         /// The response body, if any, for diagnostic purposes.
         body: String,
     },
+    /// Jellyfin rejected the API key (HTTP 401 or 403).
+    Unauthorized {
+        /// The HTTP status code Jellyfin returned (401 or 403).
+        status: u16,
+        /// Request URL path only — never the query string, headers or body.
+        endpoint: String,
+    },
     /// `--library-name` was given but no movie library with that name exists.
     LibraryNotFound(String),
     /// No movie library exists on the server at all.
@@ -37,6 +44,16 @@ impl fmt::Display for JellyfinError {
             JellyfinError::Request(e) => write!(f, "request failed: {e}"),
             JellyfinError::Api { status, body } => {
                 write!(f, "Jellyfin returned HTTP {status}: {body}")
+            }
+            JellyfinError::Unauthorized { status, endpoint } => {
+                let reason = reqwest::StatusCode::from_u16(*status)
+                    .ok()
+                    .and_then(|s| s.canonical_reason())
+                    .unwrap_or("");
+                write!(
+                    f,
+                    "Jellyfin rejected the API key: HTTP {status} {reason} on {endpoint}"
+                )
             }
             JellyfinError::LibraryNotFound(name) => {
                 write!(f, "no movie library named '{name}' was found")
@@ -56,26 +73,58 @@ impl From<reqwest::Error> for JellyfinError {
     }
 }
 
-/// A blocking Jellyfin REST API client, authenticated with an API key.
+/// The API key cannot be sent as an HTTP header value. Deliberately carries no detail,
+/// so the key is never echoed.
+#[derive(Debug)]
+pub struct InvalidApiKey;
+
+impl fmt::Display for InvalidApiKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "the Jellyfin API key contains characters that are not allowed in an HTTP header"
+        )
+    }
+}
+
+impl std::error::Error for InvalidApiKey {}
+
+/// A blocking Jellyfin REST API client, authenticated with an API key sent in the
+/// standard `Authorization: MediaBrowser …` header (see
+/// `specs/005-modern-auth-header/contracts/jellyfin-request-auth.md`).
 pub struct JellyfinClient {
     base_url: Url,
-    api_key: String,
+    /// Pre-built `Authorization` header value; marked sensitive so it is redacted from
+    /// `Debug` output (research.md §2).
+    auth_header: HeaderValue,
     http: Client,
 }
 
 impl JellyfinClient {
     /// Builds a client for `base_url` (a trailing slash is recommended so relative
-    /// request paths resolve correctly) authenticated with `api_key`.
-    pub fn new(base_url: Url, api_key: String) -> Self {
+    /// request paths resolve correctly) authenticated with `api_key` via the standard
+    /// `Authorization: MediaBrowser …` header. Fails if the key cannot be represented
+    /// in an HTTP header.
+    pub fn new(base_url: Url, api_key: String) -> Result<Self, InvalidApiKey> {
+        if api_key.contains('"') {
+            return Err(InvalidApiKey);
+        }
+        let mut auth_header = HeaderValue::from_str(&format!(
+            r#"MediaBrowser Client="jellyfin-catalog-export", Version="{}", Token="{api_key}""#,
+            env!("CARGO_PKG_VERSION")
+        ))
+        .map_err(|_| InvalidApiKey)?;
+        auth_header.set_sensitive(true);
+
         let http = Client::builder()
             .timeout(Duration::from_secs(30))
             .build()
             .expect("failed to build the Jellyfin HTTP client");
-        Self {
+        Ok(Self {
             base_url,
-            api_key,
+            auth_header,
             http,
-        }
+        })
     }
 
     fn get(
@@ -87,15 +136,19 @@ impl JellyfinClient {
             status: 0,
             body: format!("invalid request path '{path}': {e}"),
         })?;
+        let endpoint = url.path().to_string();
         let response = self
             .http
             .get(url)
-            .header(API_TOKEN_HEADER, &self.api_key)
+            .header(reqwest::header::AUTHORIZATION, self.auth_header.clone())
             .query(query)
             .send()?;
 
         if !response.status().is_success() {
             let status = response.status().as_u16();
+            if status == 401 || status == 403 {
+                return Err(JellyfinError::Unauthorized { status, endpoint });
+            }
             let body = response.text().unwrap_or_default();
             return Err(JellyfinError::Api { status, body });
         }
@@ -190,4 +243,33 @@ pub struct FetchedImage {
     pub bytes: Vec<u8>,
     /// The `Content-Type` response header, when the server sent one.
     pub content_type: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn client(key: &str) -> Result<JellyfinClient, InvalidApiKey> {
+        JellyfinClient::new(Url::parse("http://127.0.0.1:1/").unwrap(), key.to_string())
+    }
+
+    #[test]
+    fn auth_header_is_standard_and_sensitive() {
+        let c = client("abc").unwrap();
+        assert_eq!(
+            c.auth_header.to_str().unwrap(),
+            format!(
+                r#"MediaBrowser Client="jellyfin-catalog-export", Version="{}", Token="abc""#,
+                env!("CARGO_PKG_VERSION")
+            )
+        );
+        assert!(c.auth_header.is_sensitive());
+        assert!(!format!("{:?}", c.auth_header).contains("abc"));
+    }
+
+    #[test]
+    fn malformed_keys_are_rejected() {
+        assert!(client("bad\"key").is_err());
+        assert!(client("bad\u{7}key").is_err());
+    }
 }

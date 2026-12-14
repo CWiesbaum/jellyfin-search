@@ -43,3 +43,12 @@ mod test_thumbnail_framing;
 
 #[path = "integration/test_docker_image_smoke.rs"]
 mod test_docker_image_smoke;
+
+#[path = "integration/test_auth_header.rs"]
+mod test_auth_header;
+
+#[path = "integration/test_auth_rejected.rs"]
+mod test_auth_rejected;
+
+#[path = "integration/test_trace_log_leakage.rs"]
+mod test_trace_log_leakage;

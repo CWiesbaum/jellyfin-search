@@ -1,5 +1,6 @@
 //! Regression test guarding plan.md's Constraint: "Jellyfin credentials (API key)
 //! MUST NOT appear anywhere in the generated output directory."
+//! Also covers FR-003 of `specs/005-modern-auth-header/spec.md`.
 
 use std::fs;
 use std::process::Command;

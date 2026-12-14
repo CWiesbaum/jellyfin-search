@@ -6,7 +6,7 @@ use std::path::Path;
 use chrono::Datelike;
 use serde::Serialize;
 
-use crate::jellyfin::client::JellyfinClient;
+use crate::jellyfin::client::{JellyfinClient, JellyfinError};
 use crate::jellyfin::models::JellyfinItem;
 
 /// Earliest release year treated as plausible.
@@ -72,58 +72,59 @@ pub fn map_movie(item: &JellyfinItem, current_year: i32) -> Option<MovieEntry> {
 
 /// Maps every item and downloads each mapped movie's thumbnail (when Jellyfin reports
 /// one) into `images/` under `staging_dir`. A download failure is logged and leaves
-/// that entry's thumbnail absent rather than a dangling reference (data-model.md).
+/// that entry's thumbnail absent rather than a dangling reference (data-model.md);
+/// the exception is an authorization rejection (HTTP 401/403), which aborts with that
+/// error.
 pub fn build_snapshot(
     items: &[JellyfinItem],
     client: &JellyfinClient,
     staging_dir: &Path,
-) -> Vec<MovieEntry> {
+) -> Result<Vec<MovieEntry>, JellyfinError> {
     let current_year = chrono::Utc::now().year();
     let images_dir = staging_dir.join("images");
 
-    let mut movies: Vec<MovieEntry> = items
-        .iter()
-        .filter_map(|item| {
-            let mut entry = match map_movie(item, current_year) {
-                Some(entry) => entry,
-                None => {
-                    log::warn!("skipping movie with empty title (Jellyfin id={})", item.id);
-                    return None;
-                }
-            };
+    let mut movies: Vec<MovieEntry> = Vec::new();
+    for item in items {
+        let mut entry = match map_movie(item, current_year) {
+            Some(entry) => entry,
+            None => {
+                log::warn!("skipping movie with empty title (Jellyfin id={})", item.id);
+                continue;
+            }
+        };
 
-            let image_tag = item
-                .image_tags
-                .as_ref()
-                .and_then(|tags| tags.primary.as_deref());
+        let image_tag = item
+            .image_tags
+            .as_ref()
+            .and_then(|tags| tags.primary.as_deref());
 
-            if let Some(image_tag) = image_tag {
-                match client.fetch_primary_image(&item.id, Some(image_tag)) {
-                    Ok(image) => {
-                        let extension = extension_for_content_type(image.content_type.as_deref());
-                        match write_thumbnail(&images_dir, &item.id, extension, &image.bytes) {
-                            Ok(relative_path) => entry.thumbnail = Some(relative_path),
-                            Err(e) => {
-                                log::warn!("could not save thumbnail for '{}': {e}", entry.title)
-                            }
+        if let Some(image_tag) = image_tag {
+            match client.fetch_primary_image(&item.id, Some(image_tag)) {
+                Ok(image) => {
+                    let extension = extension_for_content_type(image.content_type.as_deref());
+                    match write_thumbnail(&images_dir, &item.id, extension, &image.bytes) {
+                        Ok(relative_path) => entry.thumbnail = Some(relative_path),
+                        Err(e) => {
+                            log::warn!("could not save thumbnail for '{}': {e}", entry.title)
                         }
                     }
-                    Err(e) => {
-                        log::warn!("could not download thumbnail for '{}': {e}", entry.title)
-                    }
+                }
+                Err(e @ JellyfinError::Unauthorized { .. }) => return Err(e),
+                Err(e) => {
+                    log::warn!("could not download thumbnail for '{}': {e}", entry.title)
                 }
             }
+        }
 
-            Some(entry)
-        })
-        .collect();
+        movies.push(entry);
+    }
 
     // Export order from Jellyfin isn't meaningful to a browsing user; sort so the
     // generated page is predictably browsable "at a glance" (User Story 2). See
     // contracts/movie-data-schema.md's "Consumer expectations" note.
     movies.sort_by_key(|entry| entry.title.to_lowercase());
 
-    movies
+    Ok(movies)
 }
 
 /// Maps a `Content-Type` header value to a file extension for a downloaded thumbnail,

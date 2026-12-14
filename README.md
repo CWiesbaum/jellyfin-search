@@ -67,7 +67,7 @@ jellyfin-catalog-export \
 |---|---|
 | `0` | Success. |
 | `1` | Configuration/argument error (missing flag, no API key, invalid `--server-url`). |
-| `2` | Jellyfin connection or authentication error. |
+| `2` | Jellyfin connection or authentication error (for example, the API key was rejected). |
 | `3` | Output write error. |
 
 See `specs/001-remote-movie-catalog/contracts/cli-interface.md` for the full contract,
@@ -102,7 +102,7 @@ Notes:
 | Tag | Meaning |
 |---|---|
 | `latest` | Always the newest stable released version. |
-| `<X.Y.Z>` (e.g. `0.1.0`) | Pinned to that exact released version — immutable once published, safe to depend on for reproducible deployments. |
+| `<X.Y.Z>` (e.g. `0.1.1`) | Pinned to that exact released version — immutable once published, safe to depend on for reproducible deployments. |
 
 See `specs/003-docker-image-publish/contracts/docker-image-contract.md` for the full image
 contract (tags, platforms, volumes).

@@ -13,6 +13,7 @@ fn unused_client() -> JellyfinClient {
         reqwest::Url::parse("http://127.0.0.1:1/").unwrap(),
         "unused".to_string(),
     )
+    .unwrap()
 }
 
 #[test]
@@ -24,7 +25,7 @@ fn build_snapshot_sorts_movies_alphabetically_by_title_case_insensitively() {
     ];
     let staging = tempfile::tempdir().unwrap();
 
-    let movies = build_snapshot(&items, &unused_client(), staging.path());
+    let movies = build_snapshot(&items, &unused_client(), staging.path()).unwrap();
 
     let titles: Vec<&str> = movies.iter().map(|m| m.title.as_str()).collect();
     assert_eq!(titles, vec!["Alpha", "bravo", "charlie"]);
